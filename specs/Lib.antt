@@ -1,0 +1,6 @@
+-- Copyright 2026 The tinseal contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+-- What the functions may do beside giving their results.
+
+pub mod Allows

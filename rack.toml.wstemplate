@@ -1,0 +1,12 @@
+schema = 1
+name = "tinseal"
+kind = "lib"
+version = "{{ project.version }}"
+toolchain = "0.3.58"
+description = "Integrity strings such as sha384-...: read, write and check them (W3C Subresource Integrity), with a check that never passes for want of a hash"
+homepage = "https://github.com/jowharshamshiri/tinseal"
+license = "Apache-2.0"
+
+[dependencies]
+basilisk = "0.6.131"
+shed = "0.2.54"

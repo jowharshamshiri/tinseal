@@ -1,0 +1,190 @@
+// Copyright 2026 The tinseal contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Integrity strings: several hashes, with whitespace between them.
+
+use crate::check::{CheckError, Checker};
+use crate::hash::{Algorithm, Hash};
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
+use std::vec::Vec;
+
+/// Why [`Integrity::parse`] refuses a string. `at` is where the hash that is wrong starts, in bytes from 0.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IntegrityError {
+    /// The string has no hash.
+    Empty,
+    /// The algorithm is not SHA-256, SHA-384 or SHA-512.
+    UnknownAlgorithm { at: usize },
+    /// The value is missing, is not base64, or is no digest of the algorithm.
+    InvalidDigest { at: usize },
+    /// The options after the `?` have a character that is not printable ASCII.
+    InvalidOption { at: usize },
+}
+
+impl Display for IntegrityError {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            IntegrityError::Empty => f.write_str("the integrity string has no hash"),
+            IntegrityError::UnknownAlgorithm { at } => write!(f, "unknown algorithm in the hash at position {at}"),
+            IntegrityError::InvalidDigest { at } => write!(f, "invalid digest in the hash at position {at}"),
+            IntegrityError::InvalidOption { at } => write!(f, "invalid option in the hash at position {at}"),
+        }
+    }
+}
+
+impl Error for IntegrityError {}
+
+/// The hashes of an integrity string. It prints as one, with a space between two hashes and without options.
+#[derive(Clone, Drop)]
+pub struct Integrity {
+    hashes: Vec<Hash>,
+}
+
+impl Integrity {
+    /// One without a hash, which no data passes.
+    pub fn new() -> Integrity
+        ensures { result.hashes ≡ [] }
+    {
+        Integrity { hashes: Vec::new() }
+    }
+
+    pub fn push(&mut self, hash: Hash) {
+        self.hashes.push(hash);
+    }
+
+    /// Reads a string that has to be right as a whole: one hash or more, each of a known algorithm and with a digest of
+    /// its length. The first that is wrong is the error. Options are read over.
+    pub fn parse(text: &[u8]) -> Result<Integrity, IntegrityError> {
+        let mut integrity = Integrity::new();
+        for (at, item) in items(text).iter() {
+            let hash = match read(item) {
+                Read::Hash(hash) if hash.digest().is_some() => hash,
+                Read::Unknown => return Err(IntegrityError::UnknownAlgorithm { at: *at }),
+                _ => return Err(IntegrityError::InvalidDigest { at: *at }),
+            };
+            if !item.iter().all(|byte| byte.is_ascii_graphic()) {
+                return Err(IntegrityError::InvalidOption { at: *at });
+            }
+            integrity.push(hash);
+        }
+        if integrity.hashes.len() == 0 {
+            return Err(IntegrityError::Empty);
+        }
+        Ok(integrity)
+    }
+
+    /// Reads a string as Subresource Integrity has web pages read ("parse metadata", §3.3.3): what is no hash of a known
+    /// algorithm is left out, so there may be no hash at all, and then every check gives [`CheckError::NoHash`].
+    /// Unlike there, all ASCII whitespace separates hashes and not a space alone, so that none is lost at a line break.
+    ///
+    /// A hash whose value is base64 but no digest of its algorithm, a truncated one for example, stays: it counts when
+    /// the strongest algorithm is chosen, and no data matches it.
+    pub fn parse_lenient(text: &[u8]) -> Integrity {
+        let mut integrity = Integrity::new();
+        for (_, item) in items(text).iter() {
+            if let Read::Hash(hash) = read(item) {
+                integrity.push(hash);
+            }
+        }
+        integrity
+    }
+
+    /// The hashes, in the order of the string.
+    pub fn hashes(&self) -> &[Hash] {
+        &self.hashes
+    }
+
+    /// The strongest algorithm among the hashes, the one that [`check`](Integrity::check) uses.
+    pub fn strongest(&self) -> Option<Algorithm>
+        ensures { self.now.hashes ≡ [] → result ≡ None }
+    {
+        let mut strongest: Option<Algorithm> = None;
+        for hash in self.hashes.iter() {
+            let is_stronger = match strongest {
+                Some(algorithm) => hash.algorithm().digest_len() > algorithm.digest_len(),
+                None => true,
+            };
+            if is_stronger {
+                strongest = Some(hash.algorithm());
+            }
+        }
+        strongest
+    }
+
+    /// Checks `data` against the hashes of the strongest algorithm, of which one has to match (§3.3.5), and gives that
+    /// algorithm. Without a hash that is [`CheckError::NoHash`], whatever the data.
+    pub fn check(&self, data: &[u8]) -> Result<Algorithm, CheckError>
+        ensures { self.now.hashes ≡ [] → result ≡ Err types.NoHash }
+    {
+        let mut checker = Checker::new(self);
+        checker.update(data);
+        checker.finish()
+    }
+}
+
+impl Display for Integrity {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        let mut is_first = true;
+        for hash in self.hashes.iter() {
+            if !is_first {
+                f.write_str(" ")?;
+            }
+            is_first = false;
+            write!(f, "{hash}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The parts of `text` between whitespace, each with its position.
+fn items(text: &[u8]) -> Vec<(usize, &[u8])> {
+    let mut items: Vec<(usize, &[u8])> = Vec::new();
+    let mut at: usize = 0;
+    for item in text.split(|byte| byte.is_ascii_whitespace()) {
+        if item.len() > 0 {
+            items.push((at, item));
+        }
+        at = at.saturating_add(item.len()).saturating_add(1);
+    }
+    items
+}
+
+#[derive(Drop)]
+enum Read {
+    Hash(Hash),
+    Unknown,
+    /// The algorithm is known, and the value is missing or is not base64.
+    Invalid,
+}
+
+/// Reads `ALGORITHM-VALUE`, and over the options after a `?`.
+fn read(item: &[u8]) -> Read {
+    let expression = before(item, b'?');
+    let name = before(expression, b'-');
+    let Some(algorithm) = Algorithm::of_name(name) else { return Read::Unknown };
+    // The value starts after the hyphen, which may be missing.
+    let value = expression.get(name.len().saturating_add(1)..).unwrap_or(&[]);
+    if is_base64(value) { Read::Hash(Hash::read(algorithm, value.to_vec())) } else { Read::Invalid }
+}
+
+/// What `text` has before the first `mark`, or all of it.
+fn before(text: &[u8], mark: u8) -> &[u8] {
+    match text.iter().position(|&byte| byte == mark) {
+        Some(at) => text.get(..at).unwrap_or(text),
+        None => text,
+    }
+}
+
+/// Whether `value` is a `base64-value` of Content Security Policy's grammar: characters of base64 or base64url, one at
+/// least, then two `=` at most.
+fn is_base64(value: &[u8]) -> bool {
+    let digits = before(value, b'=');
+    let padding = value.get(digits.len()..).unwrap_or(&[]);
+    digits.len() > 0
+        && digits.iter().all(|&byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/' || byte == b'-' || byte == b'_')
+        && padding.len() <= 2
+        && padding.iter().all(|&byte| byte == b'=')
+}

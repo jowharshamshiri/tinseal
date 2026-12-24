@@ -1,0 +1,15 @@
+-- Copyright 2026 The tinseal contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.tinseal.crate.given use read-impl-Integrity-strongest-given
+from RattleGenerated.Prelude use None, [], ◌≡◌
+
+-- Without hashes there is none to be the strongest.
+
+abbrev pub read-impl-Integrity-strongest {𝓁} : read-impl-Integrity-strongest-given {𝓁, _}
+read-impl-Integrity-strongest = record {
+  loop-hash = λ now. now.self.now.hashes ≡ [] → (now.hash-iterator ≡ []) × (now.strongest ≡ None);
+}

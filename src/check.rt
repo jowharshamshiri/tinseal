@@ -1,0 +1,80 @@
+// Copyright 2026 The tinseal contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Data checked against the hashes of an integrity string.
+
+use crate::hash::{Algorithm, Hasher};
+use crate::read::Integrity;
+use std::error::Error;
+use std::fmt::{self, Display, Formatter};
+use std::vec::Vec;
+
+/// Why data did not pass a check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CheckError {
+    /// There is no hash to compare with, so nothing is known of the data.
+    NoHash,
+    /// No hash of the strongest algorithm is that of the data.
+    Mismatch,
+}
+
+impl Display for CheckError {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            CheckError::NoHash => f.write_str("there is no hash to check the data against"),
+            CheckError::Mismatch => f.write_str("the data does not match its integrity"),
+        }
+    }
+}
+
+impl Error for CheckError {}
+
+/// Checks data that arrives in pieces, split anywhere. Use none of the data before [`finish`](Checker::finish) gives `Ok`.
+#[derive(Clone, Drop)]
+pub struct Checker {
+    /// None if there is no hash.
+    hasher: Option<Hasher>,
+    /// The digests of the strongest algorithm, any of which the data may have.
+    wanted: Vec<Vec<u8>>,
+}
+
+impl Checker {
+    pub fn new(integrity: &Integrity) -> Checker
+        ensures { integrity.now.hashes ≡ [] → result.hasher ≡ None }
+    {
+        let mut wanted: Vec<Vec<u8>> = Vec::new();
+        let Some(strongest) = integrity.strongest() else { return Checker { hasher: None, wanted } };
+        for hash in integrity.hashes().iter() {
+            if hash.algorithm() == strongest {
+                if let Some(digest) = hash.digest() {
+                    wanted.push(digest);
+                }
+            }
+        }
+        Checker { hasher: Some(Hasher::new(strongest)), wanted }
+    }
+
+    /// Adds the next piece.
+    pub fn update(&mut self, data: &[u8])
+        ensures { self.old.hasher ≡ None → self.new.hasher ≡ None }
+    {
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(data);
+        }
+    }
+
+    /// Whether the pieces together match, as [`Integrity::check`] says it of the whole.
+    pub fn finish(self) -> Result<Algorithm, CheckError>
+        ensures { self.hasher ≡ None → result ≡ Err types.NoHash }
+    {
+        let Some(hasher) = self.hasher else { return Err(CheckError::NoHash) };
+        let (algorithm, digest) = hasher.end();
+        for wanted in self.wanted.iter() {
+            if *wanted == digest {
+                return Ok(algorithm);
+            }
+        }
+        Err(CheckError::Mismatch)
+    }
+}

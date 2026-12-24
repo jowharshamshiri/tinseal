@@ -1,0 +1,165 @@
+// Copyright 2026 The tinseal contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! One hash: its algorithm and its digest in base64.
+
+use std::fmt::{self, Display, Formatter};
+use std::vec::Vec;
+
+/// The hash functions of Subresource Integrity, the weakest first (§3.2.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Algorithm {
+    Sha256,
+    Sha384,
+    Sha512,
+}
+
+impl Algorithm {
+    /// The name that integrity strings have for it, in lower case.
+    pub fn name(self) -> &'static str {
+        match self {
+            Algorithm::Sha256 => "sha256",
+            Algorithm::Sha384 => "sha384",
+            Algorithm::Sha512 => "sha512",
+        }
+    }
+
+    /// How many bytes its digests have. A stronger algorithm has longer ones.
+    pub fn digest_len(self) -> usize {
+        match self {
+            Algorithm::Sha256 => 32,
+            Algorithm::Sha384 => 48,
+            Algorithm::Sha512 => 64,
+        }
+    }
+
+    /// The algorithm of this name, in upper or lower case.
+    pub(crate) fn of_name(name: &[u8]) -> Option<Algorithm> {
+        if name.eq_ignore_ascii_case(b"sha256") {
+            Some(Algorithm::Sha256)
+        } else if name.eq_ignore_ascii_case(b"sha384") {
+            Some(Algorithm::Sha384)
+        } else if name.eq_ignore_ascii_case(b"sha512") {
+            Some(Algorithm::Sha512)
+        } else {
+            None
+        }
+    }
+}
+
+/// One hash of an integrity string: an algorithm, and a digest in base64. It prints as `sha256-...`.
+///
+/// It has no `==`, since different texts can stand for one digest: compare what [`value`](Hash::value) or what
+/// [`digest`](Hash::digest) gives.
+#[derive(Clone, Drop)]
+pub struct Hash {
+    algorithm: Algorithm,
+    value: Vec<u8>,
+}
+
+impl Hash {
+    /// The hash of `data`.
+    pub fn of(algorithm: Algorithm, data: &[u8]) -> Hash {
+        let mut hasher = Hasher::new(algorithm);
+        hasher.update(data);
+        hasher.finish()
+    }
+
+    /// A hash whose value was read, and is base64 by its characters.
+    pub(crate) fn read(algorithm: Algorithm, value: Vec<u8>) -> Hash {
+        Hash { algorithm, value }
+    }
+
+    pub fn algorithm(&self) -> Algorithm {
+        self.algorithm
+    }
+
+    /// The digest in base64, as it was written.
+    pub fn value(&self) -> &[u8] {
+        &self.value
+    }
+
+    /// The digest's bytes, `algorithm().digest_len()` of them. `None` if the value is no digest of the algorithm: it has
+    /// another length, unused bits that are set or wrong padding. Such a hash comes from
+    /// [`Integrity::parse_lenient`](crate::Integrity::parse_lenient) alone, and no data matches it.
+    ///
+    /// The value may be base64 or base64url, and may lack its padding.
+    pub fn digest(&self) -> Option<Vec<u8>> {
+        let mut digits: Vec<u8> = Vec::new();
+        let mut padding: usize = 0;
+        for &byte in self.value.iter() {
+            match byte {
+                b'=' => padding = padding.saturating_add(1),
+                b'-' => digits.push(b'+'),
+                b'_' => digits.push(b'/'),
+                _ => digits.push(byte),
+            }
+        }
+        if padding > 0 && (padding > 2 || digits.len() % 4 + padding != 4) {
+            return None;
+        }
+        match basilisk::STANDARD_NO_PAD.decode(&digits) {
+            Ok(digest) if digest.len() == self.algorithm.digest_len() => Some(digest),
+            _ => None,
+        }
+    }
+}
+
+impl Display for Hash {
+    #[partial]
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(self.algorithm.name())?;
+        f.write_str("-")?;
+        for &byte in self.value.iter() {
+            write!(f, "{}", byte as char)?;
+        }
+        Ok(())
+    }
+}
+
+/// Makes a [`Hash`] of data that arrives in pieces, split anywhere.
+#[derive(Clone, Drop)]
+pub struct Hasher {
+    state: State,
+}
+
+#[derive(Clone, Drop)]
+enum State {
+    Sha256(shed::Sha256),
+    Sha384(shed::Sha384),
+    Sha512(shed::Sha512),
+}
+
+impl Hasher {
+    pub fn new(algorithm: Algorithm) -> Hasher {
+        let state = match algorithm {
+            Algorithm::Sha256 => State::Sha256(shed::Sha256::new()),
+            Algorithm::Sha384 => State::Sha384(shed::Sha384::new()),
+            Algorithm::Sha512 => State::Sha512(shed::Sha512::new()),
+        };
+        Hasher { state }
+    }
+
+    /// Adds the next piece.
+    pub fn update(&mut self, data: &[u8]) {
+        match &mut self.state {
+            State::Sha256(hasher) => hasher.update(data),
+            State::Sha384(hasher) => hasher.update(data),
+            State::Sha512(hasher) => hasher.update(data),
+        }
+    }
+
+    /// The hash of all the pieces, in padded base64.
+    pub fn finish(self) -> Hash {
+        let (algorithm, digest) = self.end();
+        Hash { algorithm, value: basilisk::STANDARD.encode(&digest).into_bytes() }
+    }
+
+    pub(crate) fn end(self) -> (Algorithm, Vec<u8>) {
+        match self.state {
+            State::Sha256(hasher) => (Algorithm::Sha256, hasher.finish().to_vec()),
+            State::Sha384(hasher) => (Algorithm::Sha384, hasher.finish().to_vec()),
+            State::Sha512(hasher) => (Algorithm::Sha512, hasher.finish().to_vec()),
+        }
+    }
+}

@@ -1,0 +1,22 @@
+// Copyright 2026 The tinseal contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Integrity strings such as `sha384-...` (W3C Subresource Integrity): read, written, made from data, and data checked
+//! against them, whole or in pieces.
+//!
+//! A check gives `Ok` only if a digest was compared and is equal. That a string names no hash to compare with is an
+//! error of its own, [`CheckError::NoHash`], so that no data passes for want of a hash unless the caller says so.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod check;
+mod hash;
+mod read;
+
+pub use check::{CheckError, Checker};
+pub use hash::{Algorithm, Hash, Hasher};
+pub use read::{Integrity, IntegrityError};
+
+#[cfg(test)]
+mod tests;

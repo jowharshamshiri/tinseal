@@ -1,0 +1,337 @@
+// Copyright 2026 The tinseal contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The rules of W3C Subresource Integrity by its sections (editor's draft, commit 632bf53a), with strings that OpenSSL 3.5.9 and
+//! npm's ssri 13.0.1 made alike. The strings that are said to be of web-platform-tests are from its
+//! subresource-integrity/subresource-integrity.html and fetch/api/basic/integrity.sub.any.js.
+
+use crate::{Algorithm, CheckError, Checker, Hash, Hasher, Integrity, IntegrityError};
+use std::string::{String, ToString};
+use std::vec::Vec;
+
+const ALGORITHMS: [Algorithm; 3] = [Algorithm::Sha256, Algorithm::Sha384, Algorithm::Sha512];
+
+/// The standard's example (§3.1), and its hashes.
+const DATA: &[u8] = b"alert('Hello, world.');";
+const SHA256: &str = "sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng=";
+const SHA384: &str = "sha384-H8BRh8j48O9oYatfu5AZzq6A9RINhZO5H16dQZngK7T62em8MUt1FLm52t+eX6xO";
+const SHA512: &str = "sha512-Q2bFTOhEALkN8hOms2FKTDLy7eugP2zFZ1T8LCvX42Fp3WoNr3bjZSAHeOsHrbV1Fu9/A0EzCinRE7Af1ofPrw==";
+
+/// Hashes of no data.
+const OTHER256: &str = "sha256-47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
+const OTHER384: &str = "sha384-OLBgp1GsljhM2TJ+sbHjaiH9txEUvgdDTAzHv2P24donTt6/529l+9Ua0vFImLlb";
+const OTHER512: &str = "sha512-z4PhNX7vuL3xVChQ1m2AB9Yg5AULVxXcg/SpIdNs6c5H0NE8XYXysP+DGNKHfuwvY7kxvUdBeoGlODJ6+SfaPg==";
+
+/// What the lenient reading of `text` says of DATA.
+#[partial]
+fn checked(text: &str) -> Result<Algorithm, CheckError> {
+    Integrity::parse_lenient(text.as_bytes()).check(DATA)
+}
+
+#[partial]
+fn refused(text: &str) -> Option<IntegrityError> {
+    Integrity::parse(text.as_bytes()).err()
+}
+
+#[partial]
+fn joined(parts: &[&str], between: &str) -> String {
+    let mut text = String::new();
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            text.push_str(between);
+        }
+        text.push_str(part);
+    }
+    text
+}
+
+// --- Hashes that others made ---------------------------------------------------------------------------------------
+
+#[test]
+#[partial]
+fn hashes_are_those_that_other_implementations_make() {
+    let thousand = [b'a'; 1000];
+    let cases: [(&[u8], [&str; 3]); 4] = [
+        (b"", [OTHER256, OTHER384, OTHER512]),
+        (DATA, [SHA256, SHA384, SHA512]),
+        (b"top", [
+            "sha256-KHIDZcXnR2oBHk9DrAA+5fFiR6JjudYjqoXtMR1zvzk=",
+            "sha384-MgZYnnAzPM/MjhqfOIMfQK5qcFvGZsGLzx4Phd7/A8fHTqqLqXqKo8cNzY3xEPTL",
+            "sha512-D6yns0qxG0E7+TwkevZ4Jt5t7Iy3ugmAajG/dlf6Pado1JqTyneKXICDiqFIkLMRExgtvg8PlxbKTkYfRejSOg==",
+        ]),
+        (&thousand, [
+            "sha256-Qe3s5C1j6Nm/UVqbppMuHCDLyfWl0TRkWttdsblzfqM=",
+            "sha384-9USAaJxrCxHQMDKF2agbIak7ymulobRHJ2XcpNpF7jKAgtRpxlDNO2GxbTJmq4zt",
+            "sha512-Z7pVNaRuP4bb++2Mu68BJcdu1Un/iwueA+DIjPkPpjT6exK0fXe2lN5Iis6NmmWWfclt9ZlyfTKSqNnUR3Cclw==",
+        ]),
+    ];
+    for (data, texts) in cases.iter() {
+        for i in 0..3 {
+            let algorithm = ALGORITHMS[i];
+            let made = Hash::of(algorithm, data);
+            assert!(made.to_string() == texts[i]);
+            assert!(made.algorithm() == algorithm);
+            assert!(made.digest().map_or(0, |digest| digest.len()) == algorithm.digest_len());
+            for integrity in [Integrity::parse(texts[i].as_bytes()).unwrap(), Integrity::parse_lenient(texts[i].as_bytes())] {
+                assert!(integrity.to_string() == texts[i]);
+                assert!(integrity.check(data) == Ok(algorithm));
+                assert!(integrity.check(b"alert('Goodbye.');") == Err(CheckError::Mismatch));
+            }
+        }
+    }
+}
+
+// --- §3.2.1 Agility, §3.2.2 Priority, §3.3.4 Get the strongest metadata ----------------------------------------------------
+
+#[test]
+#[partial]
+fn section_3_3_4_the_strongest_algorithm_alone_counts() {
+    // The right hash of a weaker algorithm does not help a wrong one of a stronger, in either order.
+    for (weak, strong) in [(SHA256, OTHER384), (SHA256, OTHER512), (SHA384, OTHER512)] {
+        assert!(checked(&joined(&[weak, strong], " ")) == Err(CheckError::Mismatch));
+        assert!(checked(&joined(&[strong, weak], " ")) == Err(CheckError::Mismatch));
+    }
+    // And a wrong one of a weaker algorithm does not harm.
+    for (weak, strong, algorithm) in [
+        (OTHER256, SHA384, Algorithm::Sha384),
+        (OTHER256, SHA512, Algorithm::Sha512),
+        (OTHER384, SHA512, Algorithm::Sha512),
+    ] {
+        assert!(checked(&joined(&[weak, strong], " ")) == Ok(algorithm));
+        assert!(checked(&joined(&[strong, weak], " ")) == Ok(algorithm));
+    }
+    let all = Integrity::parse(joined(&[SHA384, SHA512, SHA256], " ").as_bytes()).unwrap();
+    assert!(all.strongest() == Some(Algorithm::Sha512) && all.hashes().len() == 3);
+    assert!(Integrity::new().strongest().is_none());
+}
+
+#[test]
+#[partial]
+fn section_3_3_5_any_hash_of_the_strongest_algorithm_may_match() {
+    for (right, wrong) in [(SHA256, OTHER256), (SHA384, OTHER384), (SHA512, OTHER512)] {
+        assert!(checked(&joined(&[right, wrong], " ")).is_ok());
+        assert!(checked(&joined(&[wrong, right], " ")).is_ok());
+        assert!(checked(&joined(&[wrong, wrong], " ")) == Err(CheckError::Mismatch));
+    }
+}
+
+// --- §3.3.3 Parse metadata, and what must not pass -------------------------------------------------------------------------
+
+#[test]
+#[partial]
+fn section_3_3_5_without_a_hash_nothing_passes() {
+    // The last eight are web-platform-tests'.
+    for text in ["   ", "\t\n", "md5-pvqJ8xbRA+DIcLBUp9YgZA==", "sha1-SusgIInAmANZvB2Ytck+71NLbD8=", "sha224-e+m6a15x4bLsxWdXPXX3BW3qazinN1rxa+Ey7g==",
+        "foo666-Bu681KMnQ15RYHFvsYdWumweeFAw0hJDTFt9seErghA=", "", "sha256-...", "?-=", "-hash", "sha256-", "sha256", "-", "-?"]
+    {
+        let integrity = Integrity::parse_lenient(text.as_bytes());
+        assert!(integrity.hashes().len() == 0);
+        assert!(integrity.check(DATA) == Err(CheckError::NoHash));
+        assert!(Integrity::parse(text.as_bytes()).is_err());
+        // Beside another hash it neither helps nor hides it.
+        for between in [" ", "\n"] {
+            assert!(checked(&joined(&[text, SHA256], between)) == Ok(Algorithm::Sha256));
+            assert!(checked(&joined(&[text, OTHER256], between)) == Err(CheckError::Mismatch));
+            assert!(checked(&joined(&[OTHER256, text], between)) == Err(CheckError::Mismatch));
+        }
+    }
+    assert!(Integrity::new().check(DATA) == Err(CheckError::NoHash));
+    assert!(Integrity::new().check(b"") == Err(CheckError::NoHash));
+}
+
+#[test]
+#[partial]
+fn a_digest_of_another_length_matches_nothing_and_still_counts() {
+    // Truncated by a group, by a character, and to nothing but a group; and with a group too many. The one of
+    // web-platform-tests is 33 bytes long.
+    for text in ["sha512-Q2bFTOhEALkN8hOms2FKTDLy7eugP2zFZ1T8LCvX42Fp3WoNr3bjZSAHeOsHrbV1Fu9/A0EzCinRE7Af1ofP",
+        "sha512-Q2bFTOhEALkN8hOms2FKTDLy7eugP2zFZ1T8LCvX42Fp3WoNr3bjZSAHeOsHrbV1Fu9/A0EzCinRE7Af1ofPr", "sha512-AAAA", "sha512-A",
+        "sha512-Q2bFTOhEALkN8hOms2FKTDLy7eugP2zFZ1T8LCvX42Fp3WoNr3bjZSAHeOsHrbV1Fu9/A0EzCinRE7Af1ofPrwAA",
+        "sha512-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng=", "sha384-deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdead"]
+    {
+        assert!(checked(text) == Err(CheckError::Mismatch));
+        assert!(checked(&joined(&[text, SHA256], " ")) == Err(CheckError::Mismatch));
+        assert!(checked(&joined(&[SHA256, text], " ")) == Err(CheckError::Mismatch));
+        assert!(Integrity::parse_lenient(text.as_bytes()).hashes().first().map_or(false, |hash| hash.digest().is_none()));
+        assert!(refused(text) == Some(IntegrityError::InvalidDigest { at: 0 }));
+    }
+    assert!(checked("sha256-deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdead") == Err(CheckError::Mismatch));
+}
+
+#[test]
+#[partial]
+fn wrong_base64_does_not_pass() {
+    // A character of another alphabet, a break inside, padding inside, and too much of it: no base64, so no hash.
+    for text in ["sha256-qznLcsROx4GACP2dm0UCKCzCG*HiZ1guq6ZZDob/Tng=", "sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng===",
+        "sha256-qznLcsROx4GACP2d=m0UCKCzCG+HiZ1guq6ZZDob/Tng", "sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng=A", "sha256-=", "sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng\u{e9}"]
+    {
+        assert!(checked(text) == Err(CheckError::NoHash));
+        assert!(refused(text) == Some(IntegrityError::InvalidDigest { at: 0 }));
+    }
+    // Base64 by its characters, and no digest: unused bits that are set, wrong padding, the case of letters changed.
+    for text in ["sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tnh=", "sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng==",
+        "sha512-Q2bFTOhEALkN8hOms2FKTDLy7eugP2zFZ1T8LCvX42Fp3WoNr3bjZSAHeOsHrbV1Fu9/A0EzCinRE7Af1ofPrw=",
+        "sha384-H8BRh8j48O9oYatfu5AZzq6A9RINhZO5H16dQZngK7T62em8MUt1FLm52t+eX6xO="]
+    {
+        assert!(checked(text) == Err(CheckError::Mismatch));
+        assert!(refused(text) == Some(IntegrityError::InvalidDigest { at: 0 }));
+    }
+    assert!(checked("sha256-QZNLCSROX4GACP2DM0UCKCZCG+HIZ1GUQ6ZZDOB/TNG=") == Err(CheckError::Mismatch));
+}
+
+#[test]
+#[partial]
+fn base64url_and_missing_padding_are_the_same_digest() {
+    // The first three are web-platform-tests', for the data "top".
+    for text in ["sha512-D6yns0qxG0E7+TwkevZ4Jt5t7Iy3ugmAajG/dlf6Pado1JqTyneKXICDiqFIkLMRExgtvg8PlxbKTkYfRejSOg",
+        "sha512-D6yns0qxG0E7-TwkevZ4Jt5t7Iy3ugmAajG_dlf6Pado1JqTyneKXICDiqFIkLMRExgtvg8PlxbKTkYfRejSOg==",
+        "sha512-D6yns0qxG0E7-TwkevZ4Jt5t7Iy3ugmAajG_dlf6Pado1JqTyneKXICDiqFIkLMRExgtvg8PlxbKTkYfRejSOg",
+        "sha256-KHIDZcXnR2oBHk9DrAA-5fFiR6JjudYjqoXtMR1zvzk"]
+    {
+        let integrity = Integrity::parse(text.as_bytes()).unwrap();
+        assert!(integrity.check(b"top").is_ok());
+        assert!(integrity.check(b"Top") == Err(CheckError::Mismatch));
+        // It is kept as it was written.
+        assert!(integrity.to_string() == text);
+        assert!(integrity.hashes().first().map(|hash| hash.value()) == text.as_bytes().get(7..));
+    }
+}
+
+#[test]
+#[partial]
+fn section_3_3_3_the_algorithm_is_named_in_any_case() {
+    for text in ["SHA256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng=", "sHa256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng="] {
+        assert!(checked(text) == Ok(Algorithm::Sha256));
+        assert!(Integrity::parse(text.as_bytes()).unwrap().to_string() == SHA256);
+    }
+    // A name that only starts or ends as one is another.
+    for text in ["sha2566-AAAA", "sha25-AAAA", "xsha256-AAAA", "sha-256-AAAA", "sha256 -AAAA", "'sha256-AAAA"] {
+        assert!(matches!(refused(text), Some(IntegrityError::UnknownAlgorithm { .. })) || text == "sha256 -AAAA");
+        assert!(checked(text) == Err(CheckError::NoHash));
+    }
+}
+
+#[test]
+#[partial]
+fn section_3_1_options_change_no_verdict() {
+    for options in ["?", "?foo=bar", "?a?b?c", "?ct=application/javascript", "?sha512-AAAA", "?-"] {
+        for (right, wrong) in [(SHA256, OTHER256), (SHA384, OTHER384), (SHA512, OTHER512)] {
+            let (right_with, wrong_with) = (joined(&[right, options], ""), joined(&[wrong, options], ""));
+            assert!(checked(&right_with).is_ok());
+            assert!(checked(&wrong_with) == Err(CheckError::Mismatch));
+            // They belong to their hash alone, and are not kept.
+            assert!(checked(&joined(&[&wrong_with, right], " ")).is_ok());
+            assert!(Integrity::parse(right_with.as_bytes()).unwrap().to_string() == right);
+        }
+    }
+    // Options do not make a hash of what is none.
+    assert!(checked("sha256?-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng=") == Err(CheckError::NoHash));
+    assert!(refused("sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng=?\u{e9}") == Some(IntegrityError::InvalidOption { at: 0 }));
+    assert!(refused("sha256-qznLcsROx4GACP2dm0UCKCzCG+HiZ1guq6ZZDob/Tng=?\u{7f}") == Some(IntegrityError::InvalidOption { at: 0 }));
+}
+
+#[test]
+#[partial]
+fn any_ascii_whitespace_separates_hashes() {
+    for between in [" ", "\n", "\t", "\r\n", "\u{c}", "\n           "] {
+        // A stronger hash before a line break counts, and alone it is not left out.
+        assert!(checked(&joined(&[OTHER512, SHA256], between)) == Err(CheckError::Mismatch));
+        assert!(checked(&joined(&[SHA256, OTHER512], between)) == Err(CheckError::Mismatch));
+        assert!(checked(&joined(&["", OTHER256, ""], between)) == Err(CheckError::Mismatch));
+        assert!(checked(&joined(&["", SHA256, ""], between)) == Ok(Algorithm::Sha256));
+        let strict = Integrity::parse(joined(&["", SHA384, SHA512, ""], between).as_bytes()).unwrap();
+        assert!(strict.to_string() == joined(&[SHA384, SHA512], " "));
+    }
+    // Other characters do not: together they are no hash.
+    for between in ["\u{b}", "\0", ",", "\u{a0}"] {
+        assert!(refused(&joined(&[SHA256, SHA384], between)) == Some(IntegrityError::InvalidDigest { at: 0 }));
+    }
+}
+
+// --- The strict reading ----------------------------------------------------------------------------------------------------
+
+#[test]
+#[partial]
+fn the_strict_reading_says_what_is_wrong_and_where() {
+    assert!(refused("") == Some(IntegrityError::Empty));
+    assert!(refused(" \t\n") == Some(IntegrityError::Empty));
+    // What is wrong after a right hash is an error too, at the start of the hash that is wrong.
+    for (wrong, first) in [
+        ("sha1-SusgIInAmANZvB2Ytck+71NLbD8=", IntegrityError::UnknownAlgorithm { at: 0 }),
+        ("sha256-", IntegrityError::InvalidDigest { at: 0 }),
+        ("sha256-AAAA?x", IntegrityError::InvalidDigest { at: 0 }),
+    ] {
+        assert!(refused(wrong) == Some(first));
+        let later = match first {
+            IntegrityError::UnknownAlgorithm { .. } => IntegrityError::UnknownAlgorithm { at: 54 },
+            _ => IntegrityError::InvalidDigest { at: 54 },
+        };
+        assert!(refused(&joined(&[SHA256, wrong], "\r\n ")) == Some(later));
+        assert!(refused(&joined(&[wrong, SHA256], " ")) == Some(first));
+    }
+}
+
+#[test]
+#[partial]
+fn errors_say_what_is_wrong_without_the_input() {
+    assert!(IntegrityError::Empty.to_string() == "the integrity string has no hash");
+    assert!(IntegrityError::UnknownAlgorithm { at: 7 }.to_string() == "unknown algorithm in the hash at position 7");
+    assert!(IntegrityError::InvalidDigest { at: 0 }.to_string() == "invalid digest in the hash at position 0");
+    assert!(IntegrityError::InvalidOption { at: 12 }.to_string() == "invalid option in the hash at position 12");
+    assert!(CheckError::NoHash.to_string() == "there is no hash to check the data against");
+    assert!(CheckError::Mismatch.to_string() == "the data does not match its integrity");
+}
+
+// --- Written, and in pieces ------------------------------------------------------------------------------------------------
+
+#[test]
+#[partial]
+fn what_is_made_is_read_again() {
+    let mut integrity = Integrity::new();
+    assert!(integrity.to_string() == "");
+    for algorithm in ALGORITHMS {
+        integrity.push(Hash::of(algorithm, DATA));
+    }
+    assert!(integrity.to_string() == joined(&[SHA256, SHA384, SHA512], " "));
+    assert!(integrity.check(DATA) == Ok(Algorithm::Sha512));
+    integrity.push(Hash::of(Algorithm::Sha512, b"another"));
+    let again = Integrity::parse(integrity.to_string().as_bytes()).unwrap();
+    assert!(again.to_string() == integrity.to_string());
+    assert!(again.check(b"another") == Ok(Algorithm::Sha512) && again.check(DATA) == Ok(Algorithm::Sha512));
+    assert!(again.check(b"a third") == Err(CheckError::Mismatch));
+}
+
+#[test]
+#[partial]
+fn pieces_give_what_the_whole_gives() {
+    let mut data: Vec<u8> = Vec::new();
+    for i in 0..300u32 {
+        data.push((i % 251) as u8);
+    }
+    for algorithm in ALGORITHMS {
+        let whole = Hash::of(algorithm, &data);
+        let mut integrity = Integrity::new();
+        integrity.push(Hash::of(algorithm, b"another"));
+        integrity.push(whole.clone());
+        for size in [1, 7, 64, 127, 128, 129, 299, 300, 301] {
+            let mut hasher = Hasher::new(algorithm);
+            let mut checker = Checker::new(&integrity);
+            let mut short = Checker::new(&integrity);
+            for (i, piece) in data.chunks(size).enumerate() {
+                hasher.update(piece);
+                hasher.update(b"");
+                checker.update(piece);
+                if i > 0 {
+                    short.update(piece);
+                }
+            }
+            assert!(hasher.finish().value() == whole.value());
+            assert!(checker.finish() == Ok(algorithm));
+            // Without the first piece it is other data.
+            assert!(short.finish() == Err(CheckError::Mismatch));
+        }
+    }
+    let mut none = Checker::new(&Integrity::new());
+    none.update(&data);
+    assert!(none.finish() == Err(CheckError::NoHash));
+}
