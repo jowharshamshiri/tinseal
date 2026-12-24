@@ -81,6 +81,9 @@ impl Integrity {
     ///
     /// A hash whose value is base64 but no digest of its algorithm, a truncated one for example, stays: it counts when
     /// the strongest algorithm is chosen, and no data matches it.
+    ///
+    /// A stronger hash whose value is not base64 at all is left out like the rest, so a weaker one beside it decides alone,
+    /// or none does. web-platform-tests ask for this; who must not have it uses [`parse`](Integrity::parse).
     pub fn parse_lenient(text: &[u8]) -> Integrity {
         let mut integrity = Integrity::new();
         for (_, item) in items(text).iter() {

@@ -100,6 +100,10 @@ wrong in it. `parse_lenient` reads as web pages are read, where what is not unde
 | base64url, or no padding | read as the same digest | the same |
 | Options after a `?` | read over; `InvalidOption` if not printable ASCII | read over |
 
+**What is left out does not protect.** In a string of several hashes, `parse_lenient` leaves out a stronger one whose value is
+not base64 at all, so a weaker one beside it decides alone, or none does: `sha512-*** sha256-...` is checked by SHA-256.
+web-platform-tests ask for this. A program that must not have it uses `parse`, which refuses the string.
+
 `at` is the position in bytes, from 0, at which the wrong hash starts. Whitespace between hashes is a space, a tab, a line
 feed, a form feed or a carriage return. Algorithms are named in upper or lower case. Errors print as a sentence and never
 repeat the input.
