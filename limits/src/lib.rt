@@ -1,0 +1,58 @@
+// Copyright 2026 The tinseal contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! A crate that proves of itself that it does nothing but allocate (`specs/Allows.antt`), and calls all of tinseal. Its proof
+//! fails if tinseal does not say the same of its own functions.
+
+#![targets("x86_64-linux")]
+#![total]
+
+use tinseal::{Algorithm, CheckError, Checker, Hash, Hasher, Integrity};
+
+/// Whether `data` is what its publisher's integrity string says.
+pub fn is_intact(data: &[u8], published: &str) -> bool {
+    match Integrity::parse(published.as_bytes()) {
+        Ok(integrity) => integrity.check(data).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Whether a page may use `body` by the browsers' rule.
+pub fn may_use(body: &[u8], attribute: &[u8]) -> bool {
+    match Integrity::parse_lenient(attribute).check(body) {
+        Ok(_) | Err(CheckError::NoHash) => true,
+        Err(CheckError::Mismatch) => false,
+    }
+}
+
+pub fn made(first: &[u8], second: &[u8]) -> Integrity {
+    let mut hasher = Hasher::new(Algorithm::Sha384);
+    hasher.update(first);
+    let of_first = hasher.clone().finish();
+    hasher.update(second);
+    let mut integrity = Integrity::new();
+    integrity.push(of_first);
+    integrity.push(hasher.finish());
+    integrity.push(Hash::of(Algorithm::Sha256, first).clone());
+    integrity.clone()
+}
+
+pub fn in_pieces(integrity: &Integrity, first: &[u8], second: &[u8]) -> bool {
+    let mut checker = Checker::new(integrity);
+    checker.update(first);
+    let _ = checker.clone().finish();
+    checker.update(second);
+    checker.finish() == Err(CheckError::Mismatch)
+}
+
+pub fn described(integrity: &Integrity) -> usize {
+    let mut size: usize = 0;
+    for hash in integrity.hashes().iter() {
+        let digest = hash.digest().map_or(0, |digest| digest.len());
+        size = size.saturating_add(digest).saturating_add(hash.value().len()).saturating_add(hash.algorithm().name().len());
+    }
+    match integrity.strongest() {
+        Some(algorithm) => size.saturating_add(algorithm.digest_len()),
+        None => size,
+    }
+}
