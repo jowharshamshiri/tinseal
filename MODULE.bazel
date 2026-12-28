@@ -3,12 +3,12 @@
 
 module(name = "can.tinseal")
 
-bazel_dep(name = "rattle", version = "0.3.58")
+bazel_dep(name = "rattle", version = "0.27.376")
 local_path_override(
     module_name = "rattle",
     path = ".rack/toolchain/rattle",
 )
 
-bazel_dep(name = "can.basilisk", version = "0.6.131", repo_name = "basilisk")
-bazel_dep(name = "can.shed", version = "0.2.54", repo_name = "shed")
-# rack-generated sha256:ed64a59c9331e79c613dba0b9e8ad9b8b96f8d6da9bf1307f69a7aee65a0b9c1
+bazel_dep(name = "can.basilisk", version = "0.8.150", repo_name = "basilisk")
+bazel_dep(name = "can.shed", version = "0.3.73", repo_name = "shed")
+# rack-generated sha256:d8a84e27c440e88e1f1da1d16c87affb860fe383aeee6d3ab08c9225529573e7

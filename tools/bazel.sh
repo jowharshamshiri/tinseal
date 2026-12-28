@@ -7,14 +7,14 @@
 #
 #   tools/bazel.sh COMMAND [ARGUMENTS...]
 #
-# RATTLE_TOOLCHAIN names the toolchain's folder. The default is where `rack toolchain install 0.3.58` puts it.
+# RATTLE_TOOLCHAIN names the toolchain's folder. The default is where `rack toolchain install 0.27.376` puts it.
 #
 # The cans that tinseal uses are those of rack.lock, from the cache that `rack lock` fills: each archive is checked against
 # the lock's SHA-256 and unpacked in tools/.cans.
 
 set -euo pipefail
-toolchain=${RATTLE_TOOLCHAIN:-${XDG_DATA_HOME:-$HOME/.local/share}/rattlerack/toolchains/0.3.58}
-[ -x "$toolchain/bin/bazel" ] || { echo "error: $toolchain is no installed toolchain: run \`rack toolchain install 0.3.58\`, or set RATTLE_TOOLCHAIN" >&2; exit 1; }
+toolchain=${RATTLE_TOOLCHAIN:-${XDG_DATA_HOME:-$HOME/.local/share}/rattlerack/toolchains/0.27.376}
+[ -x "$toolchain/bin/bazel" ] || { echo "error: $toolchain is no installed toolchain: run \`rack toolchain install 0.27.376\`, or set RATTLE_TOOLCHAIN" >&2; exit 1; }
 [ $# -gt 0 ] || { echo "usage: $0 COMMAND [ARGUMENTS...]" >&2; exit 2; }
 [ -f MODULE.bazel ] || { echo "error: $PWD has no MODULE.bazel" >&2; exit 1; }
 

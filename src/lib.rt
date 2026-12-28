@@ -7,7 +7,7 @@
 //! A check gives `Ok` only if a digest was compared and is equal. That a string names no hash to compare with is an
 //! error of its own, [`CheckError::NoHash`], so that no data passes for want of a hash unless the caller says so.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "aarch64-macos")]
 #![total]
 
 mod check;

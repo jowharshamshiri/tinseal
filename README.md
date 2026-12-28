@@ -132,7 +132,7 @@ the values of its hashes, and a `Checker` the digests of the strongest algorithm
 
 ## What is proved
 
-`rack build` checks these claims, with Rattle toolchain 0.3.58.
+`rack build` checks these claims, with Rattle toolchain 0.27.376.
 
 | | Claim |
 |---|---|
